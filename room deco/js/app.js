@@ -1,7 +1,6 @@
 /* Room Deco
-   A photo of one wall is mapped into a 3D room. Existing furniture is lifted
-   off that photo into movable pieces. Links become a shape from their words,
-   and pictures become textured pieces you can slide around the floor.
+   A photo of a room is read into walls, a floor, and movable 3D furniture.
+   Links become a shape from their words, and pictures become pieces you can slide.
 */
 (function () {
   "use strict";
@@ -45,7 +44,7 @@
   var tracerRect = null;
 
   function defaultRoom() {
-    return { width: 5, depth: 4.2, height: 2.7, floor: "oak", wall: "#f4efe6", sideMode: "flat" };
+    return { width: 5, depth: 4.2, height: 2.7, floor: "oak", wall: "#f4efe6", sideMode: "flat", showPhoto: true };
   }
 
   function uid() {
@@ -98,6 +97,7 @@
         elevation: p.elevation,
         color: p.color,
         imageDataUrl: p.imageDataUrl,
+        cutout: !!p.cutout,
         locked: !!p.locked
       };
     });
@@ -114,7 +114,8 @@
         height: state.room.height,
         floor: state.room.floor,
         wall: state.room.wall,
-        sideMode: state.room.sideMode
+        sideMode: state.room.sideMode,
+        showPhoto: state.room.showPhoto !== false
       }
     };
   }
@@ -169,6 +170,7 @@
       elevation: num(raw && raw.elevation, 0, 0, 3),
       color: asColor(raw && raw.color) === (raw && raw.color) ? raw.color : FurnitureKit.defaultColor(category),
       imageDataUrl: typeof (raw && raw.imageDataUrl) === "string" ? raw.imageDataUrl : null,
+      cutout: !!(raw && raw.cutout),
       locked: !!(raw && raw.locked)
     };
   }
@@ -723,7 +725,7 @@
     back.receiveShadow = true;
     roomGroup.add(back);
 
-    if (photo) {
+    if (photo && state.room.showPhoto !== false) {
       var photoTex = new THREE.Texture(photo);
       photoTex.needsUpdate = true;
       photoTex.colorSpace = THREE.SRGBColorSpace;
@@ -734,8 +736,9 @@
       );
       photoMesh.position.set(0, H / 2, -D / 2 + 0.02);
       photoMesh.receiveShadow = false;
+      photoMesh.name = "wall-photo";
       roomGroup.add(photoMesh);
-    } else {
+    } else if (state.room.showPhoto !== false) {
       addEmptyWindow(W, H, D);
     }
 
@@ -921,7 +924,8 @@
       height: entry.room.height,
       floor: entry.room.floor,
       wall: entry.room.wall,
-      sideMode: entry.room.sideMode || "flat"
+      sideMode: entry.room.sideMode || "flat",
+      showPhoto: entry.room.showPhoto !== false
     };
     if (!state.pieces.some(function (p) { return p.id === state.selectedId; })) state.selectedId = null;
     inspectorFor = null;
@@ -1103,6 +1107,7 @@
   }
 
   function sourceLine(source) {
+    if (source === "room") return "Read from your room photo";
     if (source === "lift") return "Lifted from your room photo";
     if (source === "link") return "Built from a link";
     if (source === "image") return "Built from a picture";
@@ -1226,17 +1231,343 @@
     toast("Picture applied. Switch to Shape if you want the solid form in this color.");
   }
 
+  function hsvOf(r, g, b) {
+    var rr = r / 255, gg = g / 255, bb = b / 255;
+    var max = Math.max(rr, gg, bb), min = Math.min(rr, gg, bb);
+    var d = max - min;
+    var h = 0;
+    if (d > 1e-6) {
+      if (max === rr) h = ((gg - bb) / d) % 6;
+      else if (max === gg) h = (bb - rr) / d + 2;
+      else h = (rr - gg) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    return { h: h, s: max === 0 ? 0 : d / max, v: max };
+  }
+
+  function hueDist(a, b) {
+    var d = Math.abs(a - b) % 360;
+    return d > 180 ? 360 - d : d;
+  }
+
+  function rgbHex(r, g, b) {
+    function hex(v) {
+      return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+    }
+    return "#" + hex(r) + hex(g) + hex(b);
+  }
+
+  function furnitureCutout(img, rect, wall) {
+    var pad = {
+      x: Math.max(0, rect.x - 0.01),
+      y: Math.max(0, rect.y - 0.01),
+      w: Math.min(1 - Math.max(0, rect.x - 0.01), rect.w + 0.02),
+      h: Math.min(1 - Math.max(0, rect.y - 0.01), rect.h + 0.02)
+    };
+    var crop = cropToCanvas(img, pad, 680);
+    var ctx = crop.getContext("2d", { willReadFrequently: true });
+    var image = ctx.getImageData(0, 0, crop.width, crop.height);
+    var d = image.data;
+    for (var i = 0; i < d.length; i += 4) {
+      var col = hsvOf(d[i], d[i + 1], d[i + 2]);
+      var dist = Math.hypot(d[i] - wall[0], d[i + 1] - wall[1], d[i + 2] - wall[2]);
+      var pinkish = (col.h > 270 || col.h < 18) && col.s > 0.04 && col.v > 0.4;
+      var wood = col.h >= 8 && col.h <= 50 && col.s > 0.22 && col.v < 0.7 && dist > 30;
+      var wallish = !pinkish && dist < 20 && col.s < 0.12 && col.v > 0.62;
+      if (wood || wallish) d[i + 3] = 0;
+    }
+    ctx.putImageData(image, 0, 0);
+    return crop.toDataURL("image/png");
+  }
+
+  function readRoomFromImage(img) {
+    var srcW = img.naturalWidth || img.width;
+    var srcH = img.naturalHeight || img.height;
+    var W = 168;
+    var H = Math.max(64, Math.round(srcH * (W / Math.max(1, srcW))));
+    var canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, W, H);
+    var data = ctx.getImageData(0, 0, W, H).data;
+    var cands = [];
+    var y0 = (H * 0.1) | 0;
+    var y1 = (H * 0.42) | 0;
+    var x0 = (W * 0.38) | 0;
+    var y, x, o, col, i;
+    for (y = y0; y < y1; y++) {
+      for (x = x0; x < (W * 0.92) | 0; x++) {
+        o = (y * W + x) * 4;
+        col = hsvOf(data[o], data[o + 1], data[o + 2]);
+        if (col.s < 0.18 && col.v > 0.6 && col.v < 0.95) {
+          cands.push({ v: col.v, r: data[o], g: data[o + 1], b: data[o + 2], h: col.h });
+        }
+      }
+    }
+    cands.sort(function (a, b) { return a.v - b.v; });
+    var hueSet = cands.slice((cands.length / 3) | 0, (cands.length * 2 / 3) | 0);
+    var paintSet = cands.slice((cands.length * 0.7) | 0);
+    if (!hueSet.length) hueSet = [{ r: 200, g: 192, b: 180, h: 38, v: 0.78 }];
+    if (!paintSet.length) paintSet = hueSet;
+    function avg(list, key) {
+      var s = 0;
+      for (i = 0; i < list.length; i++) s += list[i][key];
+      return s / list.length;
+    }
+    var wallH = avg(hueSet, "h");
+    var wr = avg(paintSet, "r");
+    var wg = avg(paintSet, "g");
+    var wb = avg(paintSet, "b");
+    var paint = [
+      wr * 0.58 + 244 * 0.42,
+      wg * 0.58 + 238 * 0.42,
+      wb * 0.58 + 226 * 0.42
+    ];
+
+    var floorMask = new Uint8Array(W * H);
+    var obj = new Uint8Array(W * H);
+    for (y = 0; y < H; y++) {
+      for (x = 0; x < W; x++) {
+        i = y * W + x;
+        o = i * 4;
+        col = hsvOf(data[o], data[o + 1], data[o + 2]);
+        var dh = hueDist(col.h, wallH);
+        var pinkish = (col.h > 270 || col.h < 18) && col.s > 0.045 && col.v > 0.5 && y > H * 0.38;
+        if (y < H * 0.15) continue;
+        if (y > H * 0.64 && dh < 30 && col.s > 0.16 && col.v > 0.1 && col.v < 0.78) {
+          floorMask[i] = 1;
+          continue;
+        }
+        if (pinkish) { obj[i] = 1; continue; }
+        if (col.s < 0.11 && col.v > 0.42) continue;
+        if (dh < 24 && col.s < 0.4 && col.v > 0.32) continue;
+        obj[i] = 1;
+      }
+    }
+
+    var hist = new Float64Array(W);
+    for (x = 0; x < W; x++) {
+      for (y = 0; y < H; y++) if (obj[y * W + x]) hist[x]++;
+    }
+    var smooth = new Float64Array(W);
+    for (x = 0; x < W; x++) {
+      var s = 0, n = 0;
+      for (var k = Math.max(0, x - 3); k <= Math.min(W - 1, x + 3); k++) { s += hist[k]; n++; }
+      smooth[x] = s / n;
+    }
+    var lo = (W * 0.15) | 0;
+    var hi = (W * 0.8) | 0;
+    var cut = lo;
+    for (x = lo; x < hi; x++) if (smooth[x] < smooth[cut]) cut = x;
+    var leftMax = 0, rightMax = 0;
+    for (x = 0; x < cut; x++) if (smooth[x] > leftMax) leftMax = smooth[x];
+    for (x = cut + 1; x < W; x++) if (smooth[x] > rightMax) rightMax = smooth[x];
+    var split = leftMax > H * 0.08 && rightMax > H * 0.08 && smooth[cut] < 0.5 * Math.min(leftMax, rightMax);
+
+    var grown = new Uint8Array(obj);
+    var rad = 4;
+    for (y = 0; y < H; y++) {
+      for (x = 0; x < W; x++) {
+        if (!obj[y * W + x]) continue;
+        for (var dy = -rad; dy <= rad; dy++) {
+          var yy = y + dy;
+          if (yy < 0 || yy >= H) continue;
+          for (var dx = -rad; dx <= rad; dx++) {
+            var xx = x + dx;
+            if (xx < 0 || xx >= W) continue;
+            if (floorMask[yy * W + xx]) continue;
+            grown[yy * W + xx] = 1;
+          }
+        }
+      }
+    }
+    if (split) {
+      for (y = 0; y < H; y++) {
+        for (x = cut - 1; x <= cut + 1; x++) {
+          if (x >= 0 && x < W) grown[y * W + x] = 0;
+        }
+      }
+    }
+
+    var labels = new Int32Array(W * H);
+    var boxes = [];
+    var stack = [];
+    for (y = 0; y < H; y++) {
+      for (x = 0; x < W; x++) {
+        var start = y * W + x;
+        if (!grown[start] || labels[start]) continue;
+        labels[start] = 1;
+        stack.push(start);
+        var box = {
+          minX: x, maxX: x, minY: y, maxY: y, area: 0,
+          pink: 0, vivid: 0, ac: 0, pr: 0, pg: 0, pb: 0
+        };
+        while (stack.length) {
+          var pi = stack.pop();
+          var cx = pi % W;
+          var cy = (pi / W) | 0;
+          box.area++;
+          if (cx < box.minX) box.minX = cx;
+          if (cx > box.maxX) box.maxX = cx;
+          if (cy < box.minY) box.minY = cy;
+          if (cy > box.maxY) box.maxY = cy;
+          if (obj[pi]) {
+            box.ac++;
+            var po = pi * 4;
+            var pc = hsvOf(data[po], data[po + 1], data[po + 2]);
+            if ((pc.h > 270 || pc.h < 18) && pc.s > 0.04 && pc.v > 0.45) {
+              box.pink++;
+              box.pr += data[po];
+              box.pg += data[po + 1];
+              box.pb += data[po + 2];
+            }
+            if (pc.s > 0.28) box.vivid++;
+          }
+          if (cx > 0 && grown[pi - 1] && !labels[pi - 1]) { labels[pi - 1] = 1; stack.push(pi - 1); }
+          if (cx + 1 < W && grown[pi + 1] && !labels[pi + 1]) { labels[pi + 1] = 1; stack.push(pi + 1); }
+          if (cy > 0 && grown[pi - W] && !labels[pi - W]) { labels[pi - W] = 1; stack.push(pi - W); }
+          if (cy + 1 < H && grown[pi + W] && !labels[pi + W]) { labels[pi + W] = 1; stack.push(pi + W); }
+        }
+        boxes.push(box);
+      }
+    }
+
+    var portrait = srcH > srcW * 1.05;
+    var roomW = portrait ? 3.6 : 5;
+    var roomD = portrait ? 3.9 : 4.2;
+    var roomHgt = portrait ? 2.55 : 2.65;
+    var pieces = [];
+    boxes.forEach(function (b) {
+      if (b.area < W * H * 0.015 || b.ac < 30) return;
+      var bw = (b.maxX - b.minX + 1) / W;
+      var bh = (b.maxY - b.minY + 1) / H;
+      var rect = { x: b.minX / W, y: b.minY / H, w: bw, h: bh };
+      var pinkR = b.pink / b.ac;
+      var vividR = b.vivid / b.ac;
+      var wide = bw > bh * 1.15 && bw > 0.32;
+      var category = "object";
+      var name = "Furniture";
+      var form = "photo";
+      var cutout = true;
+      var size;
+      var color = "#c4b5a0";
+      if (pinkR > 0.2 && wide) {
+        category = "bed";
+        name = "Bed";
+        form = "model";
+        cutout = false;
+        size = { w: bw > 0.55 ? 1.35 : 1.15, h: 0.95, d: 2.05 };
+        color = b.pink > 8 ? rgbHex(b.pr / b.pink, b.pg / b.pink, b.pb / b.pink) : "#e7b7c6";
+      } else if (vividR > 0.1 || bh >= bw * 0.85) {
+        category = bh > 0.2 ? "shelf" : "cabinet";
+        name = category === "shelf" ? "Storage" : "Cabinet";
+        size = {
+          w: num(bw * roomW * 1.05, 0.78, 0.46, 1.15),
+          h: bh > 0.2 ? num(Math.max(bh * roomHgt * 1.25, 1.42), 1.55, 0.9, 1.95) : 0.84,
+          d: 0.38
+        };
+        color = "#e6e1d8";
+      } else {
+        size = {
+          w: num(bw * roomW * 0.95, 0.8, 0.3, 2.1),
+          h: num(bh * roomHgt * 1.1, 0.8, 0.24, 2.1),
+          d: 0.36
+        };
+      }
+      var cx = rect.x + rect.w / 2;
+      var px = (cx - 0.5) * roomW * 0.7;
+      if (cx < 0.42) px = -roomW / 2 + size.w / 2 + 0.12;
+      if (cx > 0.58) px = roomW / 2 - size.w / 2 - 0.14;
+      var pz = category === "bed"
+        ? -roomD / 2 + size.d / 2 + 0.16
+        : -roomD * 0.04;
+      var partial = {
+        name: name,
+        category: category,
+        source: "room",
+        form: form,
+        cutout: cutout,
+        size: size,
+        position: { x: px, y: 0, z: pz },
+        rotationY: cutout ? (px < 0 ? 0.75 : -0.75) : 0,
+        elevation: 0,
+        color: asColor(color) === color ? color : "#c4b5a0"
+      };
+      if (cutout) partial.imageDataUrl = furnitureCutout(img, rect, [wr, wg, wb]);
+      pieces.push(partial);
+    });
+    pieces.sort(function (a, b) { return (b.size.w * b.size.d) - (a.size.w * a.size.d); });
+    if (pieces.length > 4) pieces = pieces.slice(0, 4);
+
+    var floor = "oak";
+    var names = pieces.map(function (p) { return p.name.toLowerCase(); });
+    var toastText;
+    if (!names.length) toastText = "Built the walls and floor from the photo. Use Lift a piece by hand if a piece was missed.";
+    else if (names.length === 1) toastText = "Built a 3D room from the photo. Drag the " + names[0] + " to move it.";
+    else toastText = "Built a 3D room from the photo. Drag the " + names.slice(0, -1).join(", ") + " and " + names[names.length - 1] + ".";
+    return {
+      wall: rgbHex(paint[0], paint[1], paint[2]),
+      floor: floor,
+      width: roomW,
+      depth: roomD,
+      height: roomHgt,
+      pieces: pieces,
+      toast: toastText
+    };
+  }
+
+  function frameGeneratedRoom() {
+    if (!camera || !orbit) return;
+    var room = state.room;
+    camera.position.set(room.width * 0.04, 1.86, room.depth * 0.62);
+    orbit.target.set(0, 0.72, -room.depth * 0.14);
+    orbit.sync();
+    orbit.apply();
+    state.view = "perspective";
+    ["perspective", "eye", "plan"].forEach(function (key) {
+      var btn = $("view-" + key);
+      if (btn) btn.setAttribute("aria-pressed", key === "perspective" ? "true" : "false");
+    });
+  }
+
   function setRoomPhoto(img) {
-    var url = canvasToJpeg(img, 1920, 0.86);
-    var wall = sampleWallColor(img);
+    var url = canvasToJpeg(img, 1600, 0.84);
+    var read;
+    try {
+      read = readRoomFromImage(img);
+    } catch (err) {
+      read = {
+        wall: sampleWallColor(img),
+        floor: "oak",
+        width: state.room.width,
+        depth: state.room.depth,
+        height: state.room.height,
+        pieces: [],
+        toast: "Built the walls and floor from the photo. Use Lift a piece by hand if a piece was missed."
+      };
+    }
     mutate(function () {
       state.photoUrl = url;
       state.wallUrl = null;
-      state.room.wall = wall;
+      state.room.wall = read.wall;
+      state.room.floor = read.floor;
+      state.room.width = read.width;
+      state.room.depth = read.depth;
+      state.room.height = read.height;
       state.room.sideMode = "flat";
-      if (state.room.floor === "photo") state.room.floor = "oak";
-    });
-    toast("The photo is on the far wall. Lift furniture off it, then slide the pieces.");
+      state.room.showPhoto = false;
+      state.pieces = state.pieces.filter(function (p) { return p.source !== "room"; });
+      read.pieces.forEach(function (partial) {
+        partial.name = uniqueName(partial.name);
+        var piece = makePiece(partial);
+        clampPiece(piece);
+        state.pieces.push(piece);
+      });
+      state.selectedId = null;
+    }).then(frameGeneratedRoom);
+    toast(read.toast);
   }
 
   function liftRect(rect, name, category) {
@@ -1293,7 +1624,8 @@
         height: state.room.height,
         floor: state.room.floor,
         wall: state.room.wall,
-        sideMode: state.room.sideMode
+        sideMode: state.room.sideMode,
+        showPhoto: state.room.showPhoto !== false
       },
       photoUrl: state.photoUrl,
       wallUrl: state.wallUrl,
@@ -1311,7 +1643,8 @@
       height: num(data.room.height, 2.7, 2.2, 4.2),
       floor: data.room.floor || "oak",
       wall: asColor(data.room.wall),
-      sideMode: data.room.sideMode === "match" ? "match" : "flat"
+      sideMode: data.room.sideMode === "match" ? "match" : "flat",
+      showPhoto: data.room.showPhoto !== false
     };
     state.photoUrl = typeof data.photoUrl === "string" ? data.photoUrl : null;
     state.wallUrl = typeof data.wallUrl === "string" ? data.wallUrl : null;
@@ -1416,7 +1749,9 @@
     renderHint();
     $("snap").setAttribute("aria-pressed", state.snap ? "true" : "false");
     $("unit").textContent = state.unit === "m" ? "Feet" : "Meters";
-    $("restore-wall").disabled = !state.wallUrl;
+    var restore = $("restore-wall");
+    restore.disabled = !state.photoUrl;
+    restore.textContent = state.room.showPhoto === false ? "Show the photo on the wall" : "Hide the wall photo";
   }
 
   function renderRoomControls() {
@@ -1511,7 +1846,7 @@
     }
     el.hidden = false;
     if (!state.photoUrl && !state.pieces.length) {
-      el.textContent = "Add a photo of a wall, or start with the sample. Then lift furniture or paste a link.";
+      el.textContent = "Upload a photo of your room. The furniture in it becomes pieces you can move.";
       return;
     }
     el.textContent = "Drag a piece to move it. Paste a link or drop a picture to add one.";
@@ -2276,19 +2611,23 @@
       });
     });
     $("sample-btn").addEventListener("click", function () {
-      loadImageElement(makeSampleWall().toDataURL("image/jpeg", 0.86)).then(setRoomPhoto);
+      var src = window.SAMPLE_ROOM_JPEG || makeSampleWall().toDataURL("image/jpeg", 0.86);
+      loadImageElement(src).then(setRoomPhoto).catch(function () {
+        toast("The example room could not be opened.");
+      });
     });
     $("camera-btn").addEventListener("click", openCamera);
     $("camera-close").addEventListener("click", closeCamera);
     $("shutter").addEventListener("click", takePhoto);
     $("lift-btn").addEventListener("click", openTracer);
     $("restore-wall").addEventListener("click", function () {
-      if (!state.photoUrl || !state.wallUrl) {
-        toast("The wall is already the original photo.");
+      if (!state.photoUrl) {
+        toast("Upload a room photo first.");
         return;
       }
-      mutate(function () { state.wallUrl = null; });
-      toast("Wall photo restored. Lifted pieces stay in the room.");
+      var show = state.room.showPhoto === false;
+      mutate(function () { state.room.showPhoto = show; });
+      toast(show ? "The photo is on the far wall, behind the 3D pieces." : "The wall photo is hidden. Drag the 3D pieces.");
     });
 
     $("preview-frame").addEventListener("dragover", function (event) {

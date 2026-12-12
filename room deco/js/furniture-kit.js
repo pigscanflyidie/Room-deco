@@ -349,7 +349,7 @@
   }
 
   function buildBed(group, w, h, d, color) {
-    var frame = std(shade(color, -35), 0.58, 0.04);
+    var frame = std("#f4f1ea", 0.55, 0.04);
     var mattress = std(color, 0.94);
     var pillow = std("#f6f3ee", 0.96);
     var baseH = Math.min(0.14, h * 0.16);
@@ -501,8 +501,27 @@
     addBox(group, w * 1.02, 0.028, d * 1.02, 0, h - 0.028, 0, lid);
   }
 
-  function buildPhoto(group, w, h, d, color, image) {
-    var depth = Math.max(0.05, d);
+  function buildPhoto(group, w, h, d, color, image, cutout) {
+    var depth = Math.max(cutout ? 0.22 : 0.05, d);
+    if (cutout) {
+      var bodyH = h * 0.78;
+      var body = std(color, 0.84);
+      var box = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, bodyH, depth), body);
+      box.position.y = bodyH / 2;
+      box.castShadow = true;
+      box.receiveShadow = true;
+      group.add(box);
+      var face = new THREE.MeshBasicMaterial({
+        map: textureFromImage(image),
+        alphaTest: 0.28,
+        side: THREE.DoubleSide
+      });
+      var plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), face);
+      plane.position.set(0, h / 2, depth / 2 + 0.012);
+      plane.castShadow = true;
+      group.add(plane);
+      return;
+    }
     var side = std(color, 0.82);
     var back = std(shade(color, -18), 0.86);
     var front = new THREE.MeshBasicMaterial({ map: textureFromImage(image) });
@@ -519,7 +538,7 @@
     var color = piece.color || defaultColor(piece.category);
     var slab = piece.form === "photo" && image && piece.category !== "art" && piece.category !== "tv" && piece.category !== "rug";
     if (slab) {
-      buildPhoto(group, w, h, d, color, image);
+      buildPhoto(group, w, h, d, color, image, !!piece.cutout);
       return group;
     }
     var builders = {

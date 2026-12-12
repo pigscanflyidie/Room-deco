@@ -35,22 +35,22 @@
 
     <div id="workspace">
       <aside class="rail">
-        <p class="intro">Photograph a wall, lift the furniture off it, then paste a link or a picture to try a new piece in the room.</p>
+        <p class="intro">Upload a photo of your room. The walls, floor, and furniture are rebuilt in 3D so you can slide the pieces around.</p>
 
         <p class="kicker">Your room</p>
         <div class="preview-frame" id="preview-frame">
-          <img id="room-preview" alt="The wall photo used in the room" hidden>
-          <div class="preview-empty" id="room-preview-empty">No photo yet. The back wall is blank plaster until you add one.</div>
+          <img id="room-preview" alt="The room photo" hidden>
+          <div class="preview-empty" id="room-preview-empty">No photo yet. Upload a room and it becomes a 3D space.</div>
         </div>
         <div class="row">
           <button type="button" class="btn" id="camera-btn">Camera</button>
           <button type="button" class="btn" id="upload-btn">Upload</button>
-          <button type="button" class="btn" id="sample-btn">Sample wall</button>
+          <button type="button" class="btn" id="sample-btn">Example room</button>
         </div>
         <input id="room-file" type="file" accept="image/*" hidden>
 
-        <button type="button" class="primary full" id="lift-btn" style="margin-top:12px">Lift existing furniture</button>
-        <button type="button" class="text-btn" id="restore-wall">Restore the wall photo</button>
+        <button type="button" class="primary full" id="lift-btn" style="margin-top:12px">Lift a piece by hand</button>
+        <button type="button" class="text-btn" id="restore-wall">Show the photo on the wall</button>
 
         <p class="kicker">Room size</p>
         <label class="slider">
@@ -122,8 +122,8 @@
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="tracer-title">
       <div class="dialog-head">
         <div>
-          <h2 id="tracer-title">Lift existing furniture</h2>
-          <p>Draw a box around one piece. It becomes a 3D object you can slide, and the wall behind it is filled in. Draw again for the next piece.</p>
+          <h2 id="tracer-title">Lift a piece by hand</h2>
+          <p>Draw a box around a piece the photo reader missed. It becomes a 3D object you can slide.</p>
         </div>
         <button type="button" class="icon-btn" id="tracer-close" aria-label="Close">×</button>
       </div>
@@ -148,8 +148,8 @@
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="camera-title">
       <div class="dialog-head">
         <div>
-          <h2 id="camera-title">Photograph the wall</h2>
-          <p>Stand square to the wall you want to decorate. The photo becomes the far wall of the 3D room.</p>
+          <h2 id="camera-title">Photograph your room</h2>
+          <p>Stand in a corner so the walls, floor, and furniture are in the frame. The photo is turned into a 3D room.</p>
         </div>
         <button type="button" class="icon-btn" id="camera-close" aria-label="Close">×</button>
       </div>
@@ -164,6 +164,7 @@
 
   <script src="js/vendor/three.min.js"></script>
   <script src="js/furniture-kit.js"></script>
+  <script src="js/sample-room.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
