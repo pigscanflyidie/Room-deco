@@ -1120,22 +1120,25 @@
     state.imageCache.set(dataUrl, stored);
     var text = ((meta && meta.name) || "") + " " + ((meta && meta.href) || "");
     var spec = FurnitureKit.resolve(text);
-    var category = (meta && meta.category) || spec.category;
-    if (category === "object" && spec.category !== "object") category = spec.category;
-    var def = FurnitureKit.defaults(category);
+    var guess = FurnitureKit.guessPicture(stored, text);
+    var category = (meta && meta.category) || (spec.category !== "object" ? spec.category : guess.category);
+    var sized = spec.category !== "object" ? spec : FurnitureKit.resolve(category);
     var aspect = stored.width / Math.max(1, stored.height);
-    var w = def.w;
-    var h = def.h;
-    var d = def.d;
+    var w = sized.w;
+    var h = sized.h;
+    var d = sized.d;
     if (category === "rug") {
-      d = THREE.MathUtils.clamp(w / aspect, 0.4, 4);
+      w = Math.max(w, 1.4);
+      d = THREE.MathUtils.clamp(w / Math.max(0.3, aspect), 0.4, 4);
       h = 0.02;
-    } else if (category === "art" || category === "tv" || category === "object" || meta && meta.preferPhotoSize) {
+    } else if (category === "art" || category === "tv") {
       h = THREE.MathUtils.clamp(w / aspect, 0.28, 2.3);
-    } else {
-      h = THREE.MathUtils.clamp(w / aspect, 0.3, 2.3);
     }
     var name = uniqueName((meta && meta.name) || FurnitureKit.label(category));
+    var color = guess.color || averageHex(stored);
+    if (!(meta && meta.quiet)) {
+      toast(name + " added as a " + FurnitureKit.label(category).toLowerCase() + ", " + formatLen(w) + " wide. The picture is on the 3D piece.");
+    }
     mutate(function () {
       var piece = makePiece({
         name: name,
@@ -1146,7 +1149,7 @@
         size: { w: w, h: h, d: d },
         position: { x: 0, y: 0, z: 0.35 },
         elevation: FurnitureKit.defaultElevation(category, h),
-        color: averageHex(stored),
+        color: color,
         imageDataUrl: dataUrl
       });
       clampPiece(piece);
@@ -1172,8 +1175,25 @@
         toast("That site will not share the picture. Save it, then drop the file on the room.");
       }
     }
-    var title = FurnitureKit.titleFromUrl(url);
-    var spec = FurnitureKit.resolve(title + " " + url);
+    var described = FurnitureKit.describeLink(url);
+    var page = await readProductPage(url);
+    var pageTitle = page && page.title ? page.title : "";
+    var reading = (pageTitle + " " + described.text).trim();
+    var spec = FurnitureKit.resolve(reading);
+    var title = pageTitle ? pageTitle.split(/\s+[|\-–—]\s+/)[0].trim().slice(0, 48) : described.title;
+    if (page && page.image) {
+      try {
+        var product = await loadCorsImage(new URL(page.image, url).href);
+        var pageName = pageTitle ? pageTitle.split(/\s+[|\-–—]\s+/)[0].trim().slice(0, 48) : described.title;
+        await addFromImage(product, {
+          href: url,
+          source: "link",
+          name: pageName,
+          category: spec.category !== "object" ? spec.category : undefined
+        });
+        return;
+      } catch (err) { /* the picture was blocked; the named shape still gets added */ }
+    }
     var name = uniqueName(title);
     mutate(function () {
       var piece = makePiece({
@@ -1191,10 +1211,52 @@
       state.pieces.push(piece);
       state.selectedId = piece.id;
     });
+    var kind = FurnitureKit.label(spec.category).toLowerCase();
+    var measure = formatLen(spec.w) + " wide";
     if (spec.category === "object") {
-      toast("The link did not name a furniture type. A plain piece was added. Drop a photo of it to match the picture.");
+      toast("The link did not name a furniture type. A plain piece was added. Drop a photo of it to put the real details on it.");
     } else {
-      toast("Read this as a " + FurnitureKit.label(spec.category).toLowerCase() + ". Drop a photo if you want the real picture.");
+      toast(title + " added as a " + kind + ", " + measure + ". Drop a photo of it to put the real details on the piece.");
+    }
+  }
+
+  function decodeBasic(value) {
+    return String(value || "")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, "\"")
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 10)); });
+  }
+
+  function metaContent(html, name) {
+    var re = new RegExp("<meta[^>]+(?:property|name)=[\"']" + name + "[\"'][^>]*content=[\"']([^\"']+)[\"']", "i");
+    var alt = new RegExp("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']" + name + "[\"']", "i");
+    var match = html.match(re) || html.match(alt);
+    return match ? decodeBasic(match[1]) : "";
+  }
+
+  async function readProductPage(url) {
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 4500);
+    try {
+      var res = await fetch(url, { signal: ctrl ? ctrl.signal : undefined, credentials: "omit" });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      var html = await res.text();
+      if (html.length > 400000) html = html.slice(0, 400000);
+      var title = metaContent(html, "og:title") || metaContent(html, "twitter:title");
+      if (!title) {
+        var tm = html.match(/<title[^>]*>([^<]{2,160})<\/title>/i);
+        title = tm ? decodeBasic(tm[1]) : "";
+      }
+      title = title.replace(/\s+/g, " ").trim();
+      var image = metaContent(html, "og:image") || metaContent(html, "twitter:image") || metaContent(html, "og:image:url");
+      return { title: title, image: image };
+    } catch (err) {
+      clearTimeout(timer);
+      return null;
     }
   }
 
@@ -1218,17 +1280,18 @@
     state.imageCache.set(dataUrl, stored);
     var before = snapshot();
     var aspect = stored.width / Math.max(1, stored.height);
+    var guess = FurnitureKit.guessPicture(stored, piece.name + " " + piece.category);
     piece.imageDataUrl = dataUrl;
     piece.form = "photo";
-    piece.color = averageHex(stored);
+    piece.color = guess.color || averageHex(stored);
     if (piece.category === "rug") piece.size.d = THREE.MathUtils.clamp(piece.size.w / aspect, 0.3, 6);
-    else piece.size.h = THREE.MathUtils.clamp(piece.size.w / aspect, 0.2, 2.6);
+    else if (piece.category === "art" || piece.category === "tv") piece.size.h = THREE.MathUtils.clamp(piece.size.w / aspect, 0.2, 2.6);
     pushUndo(before);
     inspectorFor = null;
     rebuildPiece(piece);
     refreshUI();
     scheduleSave();
-    toast("Picture applied. Switch to Shape if you want the solid form in this color.");
+    toast("Picture is on the 3D piece. Switch to Shape if you want the solid form only.");
   }
 
   function hsvOf(r, g, b) {
@@ -1588,7 +1651,7 @@
       z = (0.5 - (rect.y + rect.h / 2)) * state.room.depth * 0.4;
     } else {
       h = THREE.MathUtils.clamp(w / aspect, 0.25, Math.min(2.4, state.room.height * 0.92));
-      d = Math.min(def.d, 0.85);
+      d = def.d;
       elevation = FurnitureKit.defaultElevation(category, h);
       z = -state.room.depth / 2 + d / 2 + 0.32;
     }
