@@ -1,8 +1,8 @@
 # Room Deco
 
-The app lives in the `room deco` folder. Copy that folder into iCloud Drive if you keep projects there.
+Open `room deco/Room Deco.html`. That file is the whole app. Copy it into iCloud Drive if you keep files there.
 
-Open `room deco/index.html` in a browser, or serve the folder so the camera can be used:
+Camera capture needs the page served over http. From the `room deco` folder:
 
 ```bash
 cd "room deco"
