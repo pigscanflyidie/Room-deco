@@ -1,6 +1,6 @@
 # Room Deco
 
-Open `room deco/Room Deco.html`. That file is the whole app. Copy it into iCloud Drive if you keep files there.
+Open `Room-Deco.html` in this folder. That file is the whole app. The same page is also at `room deco/Room Deco.html`.
 
 Camera capture needs the page served over http. From the `room deco` folder:
 
